@@ -9,7 +9,9 @@ local IDENTITY_PATH = "Javor/telemetry_identity.json"
 local PREFERENCES_PATH = "Javor/loader_preferences.json"
 local PENDING_REPORT_PATH = "Javor/pending_loader_report.json"
 local DOCK_POSITION_PATH = "Javor/dock_position.json"
-local LOADER_VERSION = "secure-v4.16-draggable-dock-production"
+local LOADER_VERSION = "secure-v4.17-shared-cascade-production"
+local CASCADE_VERSION = "1.4.0"
+local CASCADE_URL = "https://github.com/cascadeui/Cascade/releases/download/v1.4.0/dist.luau"
 local ENV = (type(getgenv) == "function" and getgenv()) or _G
 local LOCK = "__javor_secure_loader_v2"
 local IsIOS=false
@@ -47,8 +49,30 @@ assert(type(ENV) == "table", "global environment unavailable")
 assert(ENV[LOCK] == nil, "loader is already running")
 ENV[LOCK] = true
 rawset(ENV,"__JAVOR_MAIN_UI_HOLD",true)
-local MainBridge={Released=false,Revision=0,Appearance=nil}
+local MainBridge={Released=false,Revision=0,Appearance=nil,UiLibrary=nil}
 rawset(ENV,"__JAVOR_LOADER_BRIDGE",MainBridge)
+local function loadCascadeLibrary()
+	local provided=MainBridge.UiLibrary
+	if type(provided)=="table" and provided.Name=="Cascade"
+		and provided.Version==CASCADE_VERSION and type(provided.Module)=="table"
+		and type(provided.Module.New)=="function" then
+		return provided.Module
+	end
+	local compiler=ENV.loadstring or loadstring or load
+	assert(type(compiler)=="function","Cascade requires loadstring")
+	local cascadeSource=game:HttpGet(CASCADE_URL)
+	local dropdownPatches
+	cascadeSource,dropdownPatches=string.gsub(cascadeSource,
+		"DisplayOrder%s*=%s*201","DisplayOrder=450")
+	assert(dropdownPatches>0,"Cascade dropdown layer patch failed")
+	local cascadeChunk,compileError=compiler(cascadeSource,"@Javor/Cascade")
+	cascadeSource=nil
+	assert(type(cascadeChunk)=="function","Cascade compile failed: "..tostring(compileError))
+	local Cascade=cascadeChunk()
+	assert(type(Cascade)=="table" and type(Cascade.New)=="function","Cascade start failed")
+	MainBridge.UiLibrary={Name="Cascade",Version=CASCADE_VERSION,Module=Cascade}
+	return Cascade
+end
 local PreloadedPreferences
 do
 	local readFile=ENV.readfile or readfile
@@ -92,16 +116,7 @@ local function createBootstrap()
 		pcall(previous.Destroy,previous)
 	end
 
-	local compiler=ENV.loadstring or loadstring or load
-	assert(type(compiler)=="function","Cascade requires loadstring")
-	local cascadeSource=game:HttpGet("https://github.com/cascadeui/Cascade/releases/download/v1.4.0/dist.luau")
-	local dropdownPatches
-	cascadeSource,dropdownPatches=string.gsub(cascadeSource,"DisplayOrder%s*=%s*201","DisplayOrder=450")
-	assert(dropdownPatches>0,"Cascade dropdown layer patch failed")
-	local cascadeChunk,compileError=compiler(cascadeSource,"@Javor/LoaderCascade")
-	assert(type(cascadeChunk)=="function","Cascade compile failed: "..tostring(compileError))
-	local Cascade=cascadeChunk()
-	assert(type(Cascade)=="table" and type(Cascade.New)=="function","Cascade start failed")
+	local Cascade=loadCascadeLibrary()
 
 	local function themeIndex(name)
 		for index,theme in ipairs(THEMES) do
@@ -879,6 +894,8 @@ if IsIOS then
 elseif not SkipLauncher then
 	bootstrapOk,Bootstrap=pcall(createBootstrap)
 	if not bootstrapOk then Bootstrap=nil end
+elseif type(MainBridge.Appearance)=="table" and MainBridge.Appearance.menu_style~="Legacy" then
+	bootstrapOk=pcall(loadCascadeLibrary)
 end
 
 local ControlDock=createControlDock()
