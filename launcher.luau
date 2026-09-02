@@ -61,10 +61,17 @@ local function loadCascadeLibrary()
 	local compiler=ENV.loadstring or loadstring or load
 	assert(type(compiler)=="function","Cascade requires loadstring")
 	local cascadeSource=game:HttpGet(CASCADE_URL)
+	-- Preserve the synchronous settings callbacks used by the production UI.
+	-- Deferred ValueChanged calls can run after config/sync guards are released.
+	local callbackPatches
+	cascadeSource,callbackPatches=string.gsub(cascadeSource,
+		"task%s*%.%s*spawn%s*%(%s*c%s*%.%s*ValueChanged%s*,%s*([%a_][%w_]*)%s*,%s*([%a_][%w_]*)%s*%)",
+		"c.ValueChanged(%1,%2)")
+	assert(callbackPatches==8,"Cascade settings callback patch failed")
 	local dropdownPatches
 	cascadeSource,dropdownPatches=string.gsub(cascadeSource,
 		"DisplayOrder%s*=%s*201","DisplayOrder=450")
-	assert(dropdownPatches>0,"Cascade dropdown layer patch failed")
+	assert(dropdownPatches==1,"Cascade dropdown layer patch failed")
 	local cascadeChunk,compileError=compiler(cascadeSource,"@Javor/Cascade")
 	cascadeSource=nil
 	assert(type(cascadeChunk)=="function","Cascade compile failed: "..tostring(compileError))
