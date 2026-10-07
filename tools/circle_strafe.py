@@ -7,23 +7,38 @@ circle_strafe.py - W -> A -> S -> D -> W по кругу на уровне ОС 
 Запуск:
     python circle_strafe.py                 # активно только в окне "Roblox"
     python circle_strafe.py --window ""     # в любом окне
-    python circle_strafe.py --rps 3 --steps 8 --walk 0.6
+    python circle_strafe.py --rps 3 --steps 8 --dwell 0.85
 
 Горячие клавиши:
     F6  - вкл / выкл кружение
     F7  - сменить направление (W-A-S-D  <->  W-D-S-A)
     F9  - медленнее      F10 - быстрее
+    F11 - режим ходьбы (dwell <-> mix)
     F8  - выход
 
 Ходьба во время кружения:
-    Пока кружение включено, физические W/A/S/D не доходят до игры напрямую,
-    скрипт читает их сам и подмешивает к кругу:
+    Пока кружение включено, физические W/A/S/D не доходят до игры напрямую.
+    Скрипт читает их как "куда игрок хочет идти" и сам решает, что нажать.
+    В Роблоксе (и большинстве игр от 3-го лица) WASD считается от камеры, а
+    персонаж поворачивается туда, куда идёт. Поэтому клавиша круга, на которой
+    скрипт сейчас стоит, и есть то, куда смотрит / идёт персонаж.
+
+    dwell (по умолчанию) - круг не прерывается, персонаж крутится полный оборот,
+        но скрипт знает, на какой клавише он сейчас:
+          - круг дошёл до стороны, куда ты хочешь идти - задерживается на ней;
+          - круг на противоположной стороне - проскакивает её почти сразу;
+          - боковые - обычная скорость.
+        Время оборота при этом не меняется. В сумме персонаж едет, куда жмёшь.
+        --dwell 0..0.95: сила (0.8: ~5x дольше на нужной клавише, чем без
+        ходьбы, на противоположной ~в 2 раза меньше). Больше = быстрее ход.
+        --boost: на боковых клавишах дожимать ещё и клавишу ходьбы
+        (A -> A+W), ход быстрее, но круг становится "ломаным".
+
+    mix - к кругу просто прибавляется направление ходьбы:
         итог = круг + направление_ходьбы * walk
-    За один оборот круг в сумме даёт ноль, поэтому персонаж смещается туда,
-    куда ты жмёшь, продолжая крутиться.
-        walk < 1   - петли (настоящие круги), которые медленно ползут в сторону ходьбы
-        walk = 1   - "полумесяцы", ход быстрее
-        walk > 1   - круга почти нет, идёт змейкой вперёд (максимальная скорость)
+        walk < 1   - петли, которые ползут в сторону ходьбы
+        walk > 1   - круга почти нет, змейка
+
     Отпустил WASD, и снова чистый круг на месте.
     Выключил (F6), и скрипт возвращает игре те клавиши, которые ты сейчас держишь.
 """
@@ -38,7 +53,7 @@ import time
 # ---------------------------------------------------------------- constants
 
 VK_W, VK_A, VK_S, VK_D = 0x57, 0x41, 0x53, 0x44
-VK_F6, VK_F7, VK_F8, VK_F9, VK_F10 = 0x75, 0x76, 0x77, 0x78, 0x79
+VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_F11 = 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A
 
 SCAN = {"w": 0x11, "a": 0x1E, "s": 0x1F, "d": 0x20}
 VK_TO_KEY = {VK_W: "w", VK_A: "a", VK_S: "s", VK_D: "d"}
@@ -86,15 +101,39 @@ def walk_vector(physical):
     return (x / m, y / m) if m else (0.0, 0.0)
 
 
-def desired_keys(angle, physical, steps, walk):
+def circle_keys(angle, steps):
+    """Клавиши чистого круга для угла: на какой кнопке сейчас персонаж."""
+    if steps == 4:
+        idx = int(round((angle % math.tau) / (math.pi / 2))) % 4
+        return frozenset(CIRCLE4[idx])
+    return quantize8(*circle_vector(angle))
+
+
+def walk_angle(wx, wy):
+    """Направление ходьбы в той же системе углов, что и круг (0 = W, pi/2 = A)."""
+    return math.atan2(-wx, wy)
+
+
+def dwell_rate(angle, target, strength):
+    """Множитель скорости вращения: медленно у target, быстро напротив.
+    Нормирован так, что полный оборот занимает столько же времени."""
+    s = min(max(strength, 0.0), 0.95)
+    return (1.0 - s * math.cos(angle - target)) / math.sqrt(1.0 - s * s)
+
+
+def desired_keys(angle, physical, steps, walk, mode="dwell", boost=False):
     wx, wy = walk_vector(physical)
     if wx == 0 and wy == 0:
-        if steps == 4:
-            idx = int(round((angle % math.tau) / (math.pi / 2))) % 4
-            return frozenset(CIRCLE4[idx])
-        return quantize8(*circle_vector(angle))
-    cx, cy = circle_vector(angle)
-    return quantize8(cx + wx * walk, cy + wy * walk)
+        return circle_keys(angle, steps)
+    if mode == "mix":
+        cx, cy = circle_vector(angle)
+        return quantize8(cx + wx * walk, cy + wy * walk)
+    keys = circle_keys(angle, steps)
+    if boost:
+        kx, ky = walk_vector(keys)
+        if kx * wx + ky * wy > -0.5:  # не противоположная сторона
+            keys = quantize8(kx + wx, ky + wy)
+    return keys
 
 
 # ------------------------------------------------------------ win32 layer
@@ -184,6 +223,7 @@ class CircleStrafe:
         self.stop = False
         self.clockwise = args.clockwise
         self.rps = args.rps
+        self.walk_mode = args.walk_mode
         self.physical = set()     # что реально зажато на клавиатуре
         self.game = set()         # что, по нашим данным, видит игра
         self.fkeys_down = set()
@@ -211,7 +251,7 @@ class CircleStrafe:
                             self.game.add(key)
                         elif up:
                             self.game.discard(key)
-                elif vk in (VK_F6, VK_F7, VK_F8, VK_F9, VK_F10):
+                elif vk in (VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_F11):
                     if down and vk not in self.fkeys_down:
                         self.fkeys_down.add(vk)
                         self._hotkey(vk)
@@ -233,6 +273,9 @@ class CircleStrafe:
             elif vk == VK_F10:
                 self.rps = min(10.0, round(self.rps + 0.25, 2))
                 print(f"[F10] скорость: {self.rps} об/с")
+            elif vk == VK_F11:
+                self.walk_mode = "mix" if self.walk_mode == "dwell" else "dwell"
+                print("[F11] режим ходьбы:", self.walk_mode)
             elif vk == VK_F8:
                 self.stop = True
                 self.w.user32.PostQuitMessage(0)
@@ -263,9 +306,14 @@ class CircleStrafe:
                 self.running = run
                 if run:
                     sign = -1.0 if self.clockwise else 1.0
-                    angle = (angle + sign * math.tau * self.rps * dt) % math.tau
+                    rate = 1.0
+                    wx, wy = walk_vector(self.physical)
+                    if self.walk_mode == "dwell" and (wx or wy):
+                        rate = dwell_rate(angle, walk_angle(wx, wy), self.args.dwell)
+                    angle = (angle + sign * math.tau * self.rps * rate * dt) % math.tau
                     desired = desired_keys(angle, self.physical, self.args.steps,
-                                           self.args.walk)
+                                           self.args.walk, self.walk_mode,
+                                           self.args.boost)
                 else:
                     desired = frozenset(self.physical)
                 self._sync(desired)
@@ -284,9 +332,10 @@ class CircleStrafe:
         worker = threading.Thread(target=self._worker, daemon=True)
         worker.start()
         print("circle_strafe запущен. F6 вкл/выкл, F7 направление, "
-              "F9/F10 скорость, F8 выход.")
+              "F9/F10 скорость, F11 режим ходьбы, F8 выход.")
         print(f"окно: {self.args.window or 'любое'}, скорость {self.rps} об/с, "
-              f"шагов {self.args.steps}, walk {self.args.walk}")
+              f"шагов {self.args.steps}, ходьба {self.walk_mode} "
+              f"(dwell {self.args.dwell}, walk {self.args.walk})")
         msg = self.w.wt.MSG()
         try:
             while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
@@ -306,8 +355,15 @@ def main():
                    help="оборотов в секунду (по умолчанию 2)")
     p.add_argument("--steps", type=int, choices=(4, 8), default=4,
                    help="4 = чистые W,A,S,D по очереди; 8 = с диагоналями, плавнее")
+    p.add_argument("--walk-mode", choices=("dwell", "mix"), default="dwell",
+                   help="dwell = задерживаться на нужной клавише (по умолчанию); "
+                        "mix = прибавлять направление к кругу")
+    p.add_argument("--dwell", type=float, default=0.8,
+                   help="dwell: сила 0..0.95, больше = быстрее ход (по умолчанию 0.8)")
+    p.add_argument("--boost", action="store_true",
+                   help="dwell: на боковых клавишах дожимать клавишу ходьбы")
     p.add_argument("--walk", type=float, default=0.6,
-                   help="сила ходьбы против круга: <1 петли, >1 змейка (по умолчанию 0.6)")
+                   help="mix: <1 петли, >1 змейка (по умолчанию 0.6)")
     p.add_argument("--clockwise", action="store_true",
                    help="начать в направлении W-D-S-A")
     p.add_argument("--window", default="Roblox",
